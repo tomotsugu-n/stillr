@@ -349,16 +349,33 @@ body {
   border-color: var(--line);
 }
 
-#divide,
-#samples {
-  display: block;
-  margin: 12px auto 0;
+/* Media の下：空のときは Load、素材が入ったら（Single / Split と）Clear を横並びに */
+.media-tools {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
 }
 
-#divide[aria-pressed="true"] {
+/* 押すだけのボタン。見た目は .segmented の選ばれていない状態に合わせる */
+.pill {
+  flex: 1;
+  padding: 5px 0;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.pill:hover:not(:disabled) {
   border-color: var(--select);
-  background: var(--select);
-  color: var(--select-text);
+  background: rgba(101, 121, 128, 0.12);
+}
+
+.pill:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 #shuffle {

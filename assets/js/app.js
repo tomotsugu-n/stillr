@@ -115,7 +115,7 @@
   // ブラウザは勝手にフォルダを読めないため、最初の1回だけフォルダを選んでもらう。
   // Chrome では選んだフォルダを覚えておき、次からはボタンだけで読み込む。
 
-  const SAMPLE_PICK = { image: 4, video: 2, audio: 1 };
+  const SAMPLE_PICK = { image: 6, video: 2, audio: 1 };
   const HANDLE_DB = 'stillr';
   const HANDLE_KEY = 'loading-folder';
 
@@ -176,7 +176,7 @@
     return a;
   }
 
-  // 今の素材を入れ替えて、写真4・動画2・サウンドトラック1を読み込む
+  // 今の素材を入れ替えて、写真6・動画2・サウンドトラック1を読み込む
   function loadSamples(files) {
     const groups = { image: [], video: [], audio: [] };
     for (const f of files) {
@@ -301,10 +301,6 @@
   function renderList() {
     // 素材が6つ以下になったら Divide を解除してボタンも隠す
     if (state.divided && !canDivide()) state.divided = false;
-    const divideBtn = $('#divide');
-    divideBtn.hidden = !canDivide();
-    divideBtn.textContent = state.divided ? 'Divided' : 'Divide';
-    divideBtn.setAttribute('aria-pressed', String(state.divided));
     // 並びが変わって段が替わったら、構図の指定を閉じる
     if (framer.item && framer.slot !== slotOf(framer.item)) closeFramer();
     const list = $('#list');
@@ -341,6 +337,12 @@
   }
 
   function updateCount() {
+    // 空なら Load、何か入っていれば Clear。7つ以上なら Diptych / Single の切り替えも出す
+    const has = state.items.length > 0 || !!audio.buffer;
+    $('#samples').hidden = has;
+    $('#clear').hidden = !has;
+    $('#layout').hidden = !canDivide();
+    $('#layout').textContent = state.divided ? 'Single' : 'Diptych';
     $('#count').textContent = `${state.items.length} / ${MAX_ITEMS}${audio.buffer ? ' + soundtrack' : ''}`;
   }
 
@@ -1476,10 +1478,18 @@
       };
     });
 
-    $('#divide').onclick = () => {
+    // 押すたびに Single ⇄ Diptych を切り替える（ラベルは押したときに切り替わる先）
+    $('#layout').onclick = () => {
       state.divided = !state.divided && canDivide();
       closeFramer();
       renderList();
+    };
+
+    // 素材とサウンドトラックをすべて外す
+    $('#clear').onclick = () => {
+      state.items.slice().forEach(removeItem);
+      if (audio.buffer) removeAudio();
+      notice('');
     };
 
     $('#shuffle').onclick = () => {

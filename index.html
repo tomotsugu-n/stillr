@@ -34,8 +34,11 @@
           <span>Drop materials here<br><small>Up to 10 photos or videos and 1 audio file (WAV, MP3 or AIFF). Or click to choose.</small></span>
         </label>
         <ol class="media-list" id="list"></ol>
-        <button type="button" id="divide" class="btn ghost" aria-pressed="false" hidden title="Split each scene into a top cut and a 3:2 bottom cut">Divide</button>
-        <button type="button" id="samples" class="btn ghost" title="Pick 4 photos, 2 videos and 1 soundtrack at random from the loading folder">Load samples</button>
+        <div class="media-tools">
+          <button type="button" id="samples" class="pill" title="Pick 6 photos, 2 videos and 1 soundtrack at random from the loading folder">Load</button>
+          <button type="button" id="layout" class="pill" hidden title="Diptych: pair two cuts in each scene, a top cut and a 3:2 bottom cut. Single: back to one cut per scene.">Diptych</button>
+          <button type="button" id="clear" class="pill" hidden title="Remove all media and the soundtrack">Clear</button>
+        </div>
         <input type="file" id="samples-dir" webkitdirectory multiple hidden>
       </section>
 
