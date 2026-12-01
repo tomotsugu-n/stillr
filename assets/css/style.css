@@ -349,7 +349,8 @@ body {
   border-color: var(--line);
 }
 
-#divide {
+#divide,
+#samples {
   display: block;
   margin: 12px auto 0;
 }

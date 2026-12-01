@@ -111,6 +111,102 @@
     renderList();
   }
 
+  // ---------- サンプルの読み込み（loading フォルダから無作為に選ぶ） ----------
+  // ブラウザは勝手にフォルダを読めないため、最初の1回だけフォルダを選んでもらう。
+  // Chrome では選んだフォルダを覚えておき、次からはボタンだけで読み込む。
+
+  const SAMPLE_PICK = { image: 4, video: 2, audio: 1 };
+  const HANDLE_DB = 'stillr';
+  const HANDLE_KEY = 'loading-folder';
+
+  function handleStore(mode, fn) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open(HANDLE_DB, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('handles');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction('handles', mode);
+        const req = fn(tx.objectStore('handles'));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = () => reject(tx.error);
+      };
+    });
+  }
+
+  async function savedFolder() {
+    try {
+      const dir = await handleStore('readonly', (s) => s.get(HANDLE_KEY));
+      if (!dir) return null;
+      if (await dir.queryPermission({ mode: 'read' }) === 'granted') return dir;
+      return await dir.requestPermission({ mode: 'read' }) === 'granted' ? dir : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function filesFromFolder() {
+    let dir = await savedFolder();
+    if (!dir) {
+      dir = await window.showDirectoryPicker({ id: 'stillr-loading', mode: 'read' });
+      try {
+        await handleStore('readwrite', (s) => s.put(dir, HANDLE_KEY));
+      } catch (e) { /* 覚えられなくても読み込みは続ける */ }
+    }
+    const files = [];
+    for await (const h of dir.values()) {
+      if (h.kind === 'file') files.push(await h.getFile());
+    }
+    return files;
+  }
+
+  function sampleKind(file) {
+    if (file.name.startsWith('.')) return null;
+    if (isAudioFile(file)) return 'audio';
+    if (file.type.startsWith('video/') || /\.(mov|mp4|m4v|webm)$/i.test(file.name)) return 'video';
+    if (file.type.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(file.name)) return 'image';
+    return null;
+  }
+
+  function shuffled(list) {
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // 今の素材を入れ替えて、写真4・動画2・サウンドトラック1を読み込む
+  function loadSamples(files) {
+    const groups = { image: [], video: [], audio: [] };
+    for (const f of files) {
+      const kind = sampleKind(f);
+      if (kind) groups[kind].push(f);
+    }
+    const picked = Object.keys(SAMPLE_PICK).flatMap((k) => shuffled(groups[k]).slice(0, SAMPLE_PICK[k]));
+    if (!picked.length) {
+      notice('No photos, videos or audio files were found in that folder.');
+      return;
+    }
+    state.items.slice().forEach(removeItem);
+    // 写真と動画の順番も混ぜる（サウンドトラックは位置に関係しない）
+    addFiles(shuffled(picked));
+    const short = Object.keys(SAMPLE_PICK).filter((k) => groups[k].length < SAMPLE_PICK[k]);
+    notice(short.length ? `Not enough files in the folder (${short.join(', ')}). Loaded what was there.` : '');
+  }
+
+  async function pickSamples() {
+    if (!window.showDirectoryPicker) {
+      $('#samples-dir').click();   // Safari など：毎回フォルダを選ぶ
+      return;
+    }
+    try {
+      loadSamples(await filesFromFolder());
+    } catch (e) {
+      if (e.name !== 'AbortError') notice('Couldn\'t read the folder: ' + e.message);
+    }
+  }
+
   function fail(item, msg) {
     removeItem(item);
     notice(msg);
@@ -1347,6 +1443,14 @@
     // ドロップ先を外したときにブラウザがファイルを開かないようにする
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => e.preventDefault());
+
+    $('#samples').onclick = pickSamples;
+    $('#samples-dir').onchange = (e) => {
+      // サブフォルダの中身は使わない
+      const files = Array.from(e.target.files).filter((f) => f.webkitRelativePath.split('/').length <= 2);
+      loadSamples(files);
+      e.target.value = '';
+    };
 
     $('#audio-remove').onclick = removeAudio;
     $('#audio-file').onchange = (e) => {
