@@ -348,6 +348,11 @@ body {
   border-color: var(--line);
 }
 
+#samples {
+  display: block;
+  margin: 12px auto 0;
+}
+
 #shuffle {
   display: block;
   margin: 12px auto 0;
