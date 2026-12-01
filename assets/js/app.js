@@ -255,8 +255,16 @@
     v.playsInline = true;
     v.loop = true;
     v.preload = 'auto';
+    const onLoadError = () => {
+      URL.revokeObjectURL(url);
+      v.remove();
+      fail(item, `Couldn't play "${item.name}". This browser may not support the format.`);
+    };
     v.addEventListener('loadeddata', () => {
+      v.removeEventListener('error', onLoadError);
       if (!state.items.includes(item)) return;
+      // 読み込めたあとのエラー（再生中の頭出しなど）では素材を外さず、読み込み直す
+      v.addEventListener('error', () => recoverVideo(item));
       item.el = v;
       item.url = url;
       item.w = v.videoWidth;
@@ -266,13 +274,27 @@
       item.ready = true;
       renderList();
     }, { once: true });
-    v.addEventListener('error', () => {
-      URL.revokeObjectURL(url);
-      v.remove();
-      fail(item, `Couldn't play "${item.name}". This browser may not support the format.`);
-    }, { once: true });
+    v.addEventListener('error', onLoadError);
     v.src = url;
     $('#videos').appendChild(v);
+  }
+
+  // 再生中にエラーになった動画を、同じ位置から読み込み直す（何度も続くときはあきらめて止めたままにする）
+  function recoverVideo(item) {
+    if (!state.items.includes(item)) return;
+    item.retries = (item.retries || 0) + 1;
+    console.warn(`stillr: playback error on "${item.name}"`, item.el.error);
+    if (item.retries > 3) {
+      notice(`"${item.name}" keeps failing to play. Try removing and adding it again.`);
+      return;
+    }
+    const v = item.el;
+    const t = v.currentTime || 0;
+    v.addEventListener('loadeddata', () => {
+      v.currentTime = t;
+    }, { once: true });
+    v.src = item.url;
+    v.load();
   }
 
   function removeItem(item) {
@@ -296,6 +318,68 @@
     state.items.splice(i, 1);
     state.items.splice(j, 0, item);
     renderList();
+  }
+
+  // 行をつかんで上下にドラッグし、離した位置へ並べ替える（ボタンの上では始めない）
+  function bindReorder(li, item) {
+    li.addEventListener('pointerdown', (e) => {
+      if (state.exporting || e.button !== 0 || e.target.closest('button')) return;
+      e.preventDefault();   // 文字の選択を防ぐ
+      const list = $('#list');
+      const y0 = e.clientY;
+      const line = document.createElement('div');
+      line.className = 'drop-line';
+      let dragging = false;
+      let to = -1;
+      const rows = () => Array.from(list.children).filter((el) => el.tagName === 'LI');
+
+      const move = (ev) => {
+        if (!dragging) {
+          if (Math.abs(ev.clientY - y0) < 4) return;   // 少し動かしてからドラッグとみなす
+          dragging = true;
+          li.classList.add('is-dragging');
+          document.body.classList.add('is-reordering');
+          list.appendChild(line);
+        }
+        // ポインタより下にある最初の行の手前に入れる
+        const items = rows();
+        to = items.length;
+        for (let i = 0; i < items.length; i++) {
+          const r = items[i].getBoundingClientRect();
+          if (ev.clientY < r.top + r.height / 2) {
+            to = i;
+            break;
+          }
+        }
+        const top = list.getBoundingClientRect().top;
+        const y = to < items.length
+          ? items[to].getBoundingClientRect().top
+          : items[items.length - 1].getBoundingClientRect().bottom;
+        line.style.top = `${y - top}px`;
+      };
+
+      const end = () => {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        if (!dragging) return;
+        line.remove();
+        li.classList.remove('is-dragging');
+        document.body.classList.remove('is-reordering');
+        const from = state.items.indexOf(item);
+        if (from < 0) return;
+        if (to > from) to -= 1;
+        if (to >= 0 && to !== from) {
+          state.items.splice(from, 1);
+          state.items.splice(to, 0, item);
+        }
+        renderList();
+      };
+
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', end);
+      window.addEventListener('pointercancel', end);
+    });
   }
 
   function renderList() {
@@ -327,6 +411,7 @@
       li.querySelector('[data-act="remove"]').onclick = () => removeItem(item);
       const frameBtn = li.querySelector('[data-act="frame"]');
       if (frameBtn) frameBtn.onclick = () => (framer.item === item ? closeFramer() : openFramer(item));
+      bindReorder(li, item);
       list.appendChild(li);
     });
     updateCount();
@@ -1081,10 +1166,16 @@
       v.playbackRate = state.speed;
       if (!shot) {
         if (!v.paused) v.pause();
+        // 映っていない間に頭へ戻しておく。次に映るとき（ループで最初に戻ったときも）
+        // 頭出しの読み込み待ちで古いコマが残ったり、カクついたりしないように
+        if (v.currentTime > 0.05 && !v.seeking) v.currentTime = 0;
         continue;
       }
-      const target = (Math.max(0, shot.local) * state.speed) % (v.duration || 1);
-      if (Math.abs(v.currentTime - target) > 0.5) v.currentTime = target;
+      const dur = v.duration || 1;
+      const target = (Math.max(0, shot.local) * state.speed) % dur;
+      // 動画はループするので、末尾と頭をまたぐずれは近い側で測る
+      const diff = Math.abs(v.currentTime - target);
+      if (Math.min(diff, dur - diff) > 0.5 && !v.seeking) v.currentTime = target;
       if (running && v.paused) v.play().catch(() => {});
       if (!running && !v.paused) v.pause();
     }

@@ -147,6 +147,7 @@ body {
 }
 
 .media-list {
+  position: relative;
   list-style: none;
   margin: 12px 0 0;
   padding: 0;
@@ -157,6 +158,30 @@ body {
   align-items: center;
   gap: 10px;
   padding: 6px 0;
+  cursor: grab;
+  user-select: none;
+}
+
+/* ドラッグで並べ替え中 */
+.media-item.is-dragging {
+  opacity: 0.4;
+}
+
+body.is-reordering,
+body.is-reordering * {
+  cursor: grabbing !important;
+}
+
+/* 離したときに入る位置 */
+.drop-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: var(--select);
+  pointer-events: none;
 }
 
 .media-thumb {
