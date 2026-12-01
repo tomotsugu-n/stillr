@@ -26,6 +26,21 @@ void main() {
   outColor = vec4(texture(uTex, uXf.xy + (vUv - 0.5) * uXf.zw).rgb, 1.0);
 }`;
 
+  // 画面の一部（上下に分けた段）に、素材を切り出して重ねる（重なりの間は2つを混ぜる）
+  const FRAG_COMPOSE = `#version 300 es
+precision highp float;
+in vec2 vUv;
+out vec4 outColor;
+uniform sampler2D uTex0, uTex1;
+uniform vec4 uXf0, uXf1;
+uniform int uCount;
+uniform float uMix;
+void main() {
+  vec3 c = texture(uTex0, uXf0.xy + (vUv - 0.5) * uXf0.zw).rgb;
+  if (uCount > 1) c = mix(c, texture(uTex1, uXf1.xy + (vUv - 0.5) * uXf1.zw).rgb, uMix);
+  outColor = vec4(c, 1.0);
+}`;
+
   // 9タップのガウスぼかし（片方向）
   const FRAG_BLUR = `#version 300 es
 precision highp float;
@@ -242,6 +257,8 @@ void main() {
       this.source = makeProgram(gl, FRAG_SOURCE);
       this.blur = makeProgram(gl, FRAG_BLUR);
       this.final = makeProgram(gl, FRAG_FINAL);
+      this.compose = makeProgram(gl, FRAG_COMPOSE);
+      this.comp = makeTarget(gl, W, H);   // 上下に分けた画面を組む先
 
       // タイトル・注釈の文字（2D キャンバスで描いて、テクスチャとして重ねる）
       this.textCanvas = document.createElement('canvas');
@@ -322,14 +339,43 @@ void main() {
       }
     }
 
+    // regions: [{ rect: [x, y, w, h]（px・下が 0）, layers: [{ tex, xf }]（最大2）, mix }]
+    _compose(regions) {
+      const gl = this.gl;
+      const c = this.compose;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.comp.fbo);
+      gl.useProgram(c.program);
+      for (const r of regions) {
+        if (!r.layers.length) continue;
+        gl.viewport(r.rect[0], r.rect[1], r.rect[2], r.rect[3]);
+        for (let i = 0; i < 2; i++) {
+          const l = r.layers[Math.min(i, r.layers.length - 1)];
+          gl.activeTexture(gl.TEXTURE0 + i);
+          gl.bindTexture(gl.TEXTURE_2D, l.tex);
+          gl.uniform1i(c.loc('uTex' + i), i);
+          gl.uniform4f(c.loc('uXf' + i), l.xf[0], l.xf[1], l.xf[2], l.xf[3]);
+        }
+        gl.uniform1i(c.loc('uCount'), r.layers.length);
+        gl.uniform1f(c.loc('uMix'), r.mix);
+        this._draw();
+      }
+    }
+
     /* p: {
+     *   regions: 上下に分けるときの段（_compose を参照）。あれば layers・mix の代わりに使う
      *   layers: [{ tex, xf: [cx, cy, sx, sy] }]（最大2）, mix,
      *   abstract, time, seed, scratch, dust, grain, vignette, textAlpha,
      *   look: { sat, contrast, tint, lift, haze, pal: [c0, c1, c2], dust }
      * } */
     render(p) {
       const gl = this.gl;
-      const layers = p.layers.slice(0, 2);
+      let layers = p.layers.slice(0, 2);
+      let mix = p.mix;
+      if (p.regions) {
+        this._compose(p.regions);
+        layers = [{ tex: this.comp.tex, xf: [0.5, 0.5, 1, 1] }];
+        mix = 0;
+      }
       layers.forEach((layer, i) => this._prepare(i, layer));
 
       const f = this.final;
@@ -359,7 +405,7 @@ void main() {
 
       const look = p.look;
       gl.uniform1i(f.loc('uCount'), layers.length);
-      gl.uniform1f(f.loc('uMix'), p.mix);
+      gl.uniform1f(f.loc('uMix'), mix);
       gl.uniform1f(f.loc('uAbstract'), p.abstract);
       gl.uniform1f(f.loc('uTime'), p.time);
       gl.uniform1f(f.loc('uSeed'), p.seed);

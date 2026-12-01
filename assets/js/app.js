@@ -59,6 +59,7 @@
     master: 'off',   // 簡易マスタリング：'off' / '-6' / '-12'（ピークをこの dBFS にそろえる）
     fadeOut: true,
     seed: 1,
+    divided: false,    // 上下2段に分けるか（素材が7つ以上のときだけ有効）
     title: '',
     soundtrack: '',    // 表示するサウンドトラック名（「Soundtrack: 〜」の 〜 の部分）
     note: '',
@@ -202,6 +203,14 @@
   }
 
   function renderList() {
+    // 素材が6つ以下になったら Divide を解除してボタンも隠す
+    if (state.divided && !canDivide()) state.divided = false;
+    const divideBtn = $('#divide');
+    divideBtn.hidden = !canDivide();
+    divideBtn.textContent = state.divided ? 'Divided' : 'Divide';
+    divideBtn.setAttribute('aria-pressed', String(state.divided));
+    // 並びが変わって段が替わったら、構図の指定を閉じる
+    if (framer.item && framer.slot !== slotOf(framer.item)) closeFramer();
     const list = $('#list');
     list.innerHTML = '';
     state.items.forEach((item, i) => {
@@ -212,7 +221,7 @@
         <div class="media-thumb">${item.thumb ? `<img src="${item.thumb}" alt="">` : ''}</div>
         <div class="media-info">
           <span class="media-name"></span>
-          <span class="media-kind">${item.kind === 'video' ? 'Video' : 'Photo'}${item.ready ? '' : ' · Loading'}${item.frame ? ' · Framed' : ''}</span>
+          <span class="media-kind">${item.kind === 'video' ? 'Video' : 'Photo'}${item.ready ? '' : ' · Loading'}${item.ready && frameOf(item, slotOf(item)) ? ' · Framed' : ''}</span>
         </div>
         <div class="media-actions">
           ${canFrame(item) ? `<button type="button" data-act="frame" aria-label="Set framing" title="Set framing" aria-pressed="${framer.item === item}">⇔</button>` : ''}
@@ -565,43 +574,81 @@
   }
 
   // ---------- タイムライン ----------
+  // 通常：1画面（full）に素材を1つずつ順に映す。
+  // Divided（素材が7つ以上のとき選べる）：画面を上（top）と下の 3:2（bottom）に分け、
+  //   シーン k の上に素材 2k、下に素材 2k+1 を映す。素材が奇数なら、最後の下は素材1をもう一度。
+  //   下は上より少し遅れて切り替わる。
+
+  const DIVIDE_MIN = 7;
+  const BOTTOM_H = 720;                       // 下の 3:2（1080×720）
+  const TOP_H = 1920 - BOTTOM_H;              // 上（1080×1200、9:10）
+  const ASPECT = { full: 9 / 16, top: 1080 / TOP_H, bottom: 1080 / BOTTOM_H };
+  const STAGGER = 1.0;                        // 下が上から遅れて切り替わる時間（秒）。シーンの長さの 1/4 まで
 
   const smooth = (x) => {
     const t = Math.min(1, Math.max(0, x));
     return t * t * (3 - 2 * t);
   };
 
-  // 時刻 t に映る素材（重なりの間は2つ）と、その重なり具合
-  // k 番目の素材が映る区間（重なりを含む）
-  function shotSpan(k, n) {
-    const seg = state.duration / n;
-    const fade = n > 1 ? Math.min(1.6, seg * 0.35) : 0;
-    const start = k * seg - (k > 0 ? fade / 2 : 0);
-    const end = (k + 1) * seg + (k < n - 1 ? fade / 2 : 0);
+  const canDivide = () => state.items.length >= DIVIDE_MIN;
+  const isDivided = () => state.divided && readyItems().length >= DIVIDE_MIN;
+
+  // 段（full / top / bottom）ごとに映すカットの並び
+  //   index: 素材の番号（自動の構図の乱数に使う）、repeat: 素材1の再登場
+  function tracks() {
+    const list = readyItems();
+    if (!isDivided()) {
+      return [{ slot: 'full', offset: 0, shots: list.map((item, index) => ({ item, index })) }];
+    }
+    const top = [], bottom = [];
+    list.forEach((item, index) => (index % 2 ? bottom : top).push({ item, index }));
+    if (list.length % 2) bottom.push({ item: list[0], index: list.length, repeat: true });
+    const offset = Math.min(STAGGER, (state.duration / top.length) * 0.25);
+    return [
+      { slot: 'top', offset: 0, shots: top },
+      { slot: 'bottom', offset, shots: bottom }
+    ];
+  }
+
+  // カットが n 個のときの重なり（クロスフェード）の長さ
+  const fadeLen = (n) => (n > 1 ? Math.min(1.6, (state.duration / n) * 0.35) : 0);
+
+  // k 番目のカットが映る区間（重なりを含む）。offset だけ切り替えを遅らせる
+  function shotSpan(k, n, offset = 0) {
+    const D = state.duration;
+    const seg = D / n;
+    const fade = fadeLen(n);
+    const start = k > 0 ? k * seg + offset - fade / 2 : 0;
+    const end = k < n - 1 ? (k + 1) * seg + offset + fade / 2 : D;
     return { start, length: end - start };
   }
 
-  function timeline(t) {
-    const list = readyItems();
-    const n = list.length;
-    if (!n) return { shots: [], mix: 0 };
-    const D = state.duration;
-    const seg = D / n;
-    const fade = n > 1 ? Math.min(1.6, seg * 0.35) : 0;
+  // 時刻 t に、ひとつの段で映るカット（重なりの間は2つ）と、その重なり具合
+  function trackAt(track, t) {
+    const n = track.shots.length;
+    const seg = state.duration / n;
+    const fade = fadeLen(n);
+    const off = track.offset;
+    const slot = track.slot;
     const shot = (k) => {
-      const { start, length } = shotSpan(k, n);
-      return { item: list[k], index: k, local: t - start, length };
+      const { start, length } = shotSpan(k, n, off);
+      return { ...track.shots[k], slot, local: t - start, length };
     };
-    const i = Math.min(n - 1, Math.max(0, Math.floor(t / seg)));
-    const b = (i + 1) * seg;
+    const i = clamp(Math.floor((t - off) / seg), 0, n - 1);
+    const b = (i + 1) * seg + off;
     if (i < n - 1 && t > b - fade / 2) {
-      return { shots: [shot(i), shot(i + 1)], mix: smooth((t - (b - fade / 2)) / fade) };
+      return { slot, shots: [shot(i), shot(i + 1)], mix: smooth((t - (b - fade / 2)) / fade) };
     }
-    const a = i * seg;
+    const a = i * seg + off;
     if (i > 0 && t < a + fade / 2) {
-      return { shots: [shot(i - 1), shot(i)], mix: smooth((t - (a - fade / 2)) / fade) };
+      return { slot, shots: [shot(i - 1), shot(i)], mix: smooth((t - (a - fade / 2)) / fade) };
     }
-    return { shots: [shot(i)], mix: 0 };
+    return { slot, shots: [shot(i)], mix: 0 };
+  }
+
+  function timeline(t) {
+    if (!readyItems().length) return [];
+    return tracks().map((track) => trackAt(track, t));
   }
 
   function rand(k, j) {
@@ -621,11 +668,13 @@
 
   // 9:16 の切り出し範囲。ゆっくり横に流れ、わずかに寄る（または引く）
   // 構図が指定されていれば、それに従う（写真は始点→終点へ移動・拡大縮小、動画は固定）
+  // 枠の比率は段（full / top / bottom）で変わる。素材1の再登場は自動の構図にする
   function framing(shot, auto) {
-    const { item, index, local, length } = shot;
+    const { item, index, local, length, slot } = shot;
     const p = Math.min(1, Math.max(0, local / length));
-    if (!auto && item.frame) return customFraming(item, length, p);
-    const oa = 9 / 16;
+    const frame = !auto && !shot.repeat && frameOf(item, slot);
+    if (frame) return customFraming(item, slot, frame, length, p);
+    const oa = ASPECT[slot];
     const sa = item.w / item.h;
     const z = AUTO_ZOOM_START + (AUTO_ZOOM_END - AUTO_ZOOM_START) * p;
     const sx = Math.min(1, oa / sa) / z;
@@ -641,47 +690,61 @@
   }
 
   // ---------- 構図の指定（横長の素材） ----------
-  // item.frame = { start: { x, y, z }, end: { x, y, z } }
-  //   x, y: 枠の中心（素材に対する割合）、z: 寄り（1 = 素材の高さいっぱい）
+  // item.frames = { full | top | bottom: { start: { x, y, z }, end: { x, y, z } } }
+  //   段ごとに別の構図を持つ（Divided の上下で枠の比率が違うため）
+  //   x, y: 枠の中心（素材に対する割合）、z: 寄り（1 = 枠が素材に収まる最大の大きさ）
 
-  const framer = { item: null };
+  const framer = { item: null, slot: 'full' };
 
-  // 動画は縦長でも寄り（切り出す大きさ）を選べる。写真は横長のときだけ
-  const canFrame = (item) => item.ready && (item.kind === 'video' || item.w / item.h > 9 / 16 + 0.01);
+  const frameOf = (item, slot) => (item.frames && item.frames[slot]) || null;
+
+  function setFrame(item, slot, f) {
+    item.frames = { ...item.frames, [slot]: f };
+  }
+
+  // 今の並びで、その素材が映る段
+  function slotOf(item) {
+    if (!isDivided()) return 'full';
+    return readyItems().indexOf(item) % 2 ? 'bottom' : 'top';
+  }
+
+  // 動画は寄り（切り出す大きさ）をいつでも選べる。写真は枠と比率が違って動かす余地があるときだけ
+  const canFrame = (item) => item.ready
+    && (item.kind === 'video' || Math.abs(item.w / item.h - ASPECT[slotOf(item)]) > 0.01);
 
   // 寄り 1 のときの枠の大きさ（素材に対する割合）
-  function baseSize(item) {
-    const oa = 9 / 16, sa = item.w / item.h;
+  function baseSize(item, slot) {
+    const oa = ASPECT[slot], sa = item.w / item.h;
     return [Math.min(1, oa / sa), Math.min(1, sa / oa)];
   }
 
   // 枠が素材からはみ出さないように中心を収める
-  function fit(item, k) {
-    const [bw, bh] = baseSize(item);
+  function fit(item, slot, k) {
+    const [bw, bh] = baseSize(item, slot);
     const z = clamp(k.z, 1, MAX_ZOOM);
     const w = bw / z, h = bh / z;
     return { x: clamp(k.x, w / 2, 1 - w / 2), y: clamp(k.y, h / 2, 1 - h / 2), z };
   }
 
   // 始点と終点の距離の上限（素材の幅に対する割合）
-  function maxPan(item, length) {
-    return baseSize(item)[0] * MAX_PAN_SPEED * length;
+  function maxPan(item, slot, length) {
+    return baseSize(item, slot)[0] * MAX_PAN_SPEED * length;
   }
 
   // to を from から上限の距離までに収める
-  function limitTo(item, from, to, length) {
+  function limitTo(item, slot, from, to, length) {
     const dx = to.x - from.x, dy = to.y - from.y;
     const d = Math.hypot(dx, dy * item.h / item.w);
-    const max = maxPan(item, length);
+    const max = maxPan(item, slot, length);
     if (d <= max) return to;
     const r = max / d;
     return { ...to, x: from.x + dx * r, y: from.y + dy * r };
   }
 
-  function customFraming(item, length, p) {
-    const [bw, bh] = baseSize(item);
-    const a = fit(item, item.frame.start);
-    const b = item.kind === 'video' ? a : fit(item, limitTo(item, a, item.frame.end, length));
+  function customFraming(item, slot, frame, length, p) {
+    const [bw, bh] = baseSize(item, slot);
+    const a = fit(item, slot, frame.start);
+    const b = item.kind === 'video' ? a : fit(item, slot, limitTo(item, slot, a, frame.end, length));
     const z = Math.exp(Math.log(a.z) + (Math.log(b.z) - Math.log(a.z)) * p);
     const sx = bw / z, sy = bh / z;
     const cx = clamp(a.x + (b.x - a.x) * p, sx / 2, 1 - sx / 2);
@@ -690,21 +753,25 @@
     return [cx, 1 - cy, sx, sy];
   }
 
+  // その素材のカット（段・区間）
   function shotOf(item) {
-    const list = readyItems();
-    const index = list.indexOf(item);
-    return { item, index, ...shotSpan(index, list.length) };
+    const slot = slotOf(item);
+    const track = tracks().find((t) => t.slot === slot);
+    const k = track.shots.findIndex((s) => s.item === item && !s.repeat);
+    return { ...track.shots[k], slot, ...shotSpan(k, track.shots.length, track.offset) };
   }
 
   // 表示・編集用の始点と終点。指定がなければ自動の構図から作る
   function currentFrame(item) {
     const s = shotOf(item);
-    if (item.frame) {
-      const a = fit(item, item.frame.start);
-      const b = item.kind === 'video' ? a : fit(item, limitTo(item, a, item.frame.end, s.length));
+    const slot = s.slot;
+    const frame = frameOf(item, slot);
+    if (frame) {
+      const a = fit(item, slot, frame.start);
+      const b = item.kind === 'video' ? a : fit(item, slot, limitTo(item, slot, a, frame.end, s.length));
       return { start: a, end: b };
     }
-    const bw = baseSize(item)[0];
+    const bw = baseSize(item, slot)[0];
     const at = (local) => {
       const [x, y, sx] = framing({ ...s, local }, true);
       return { x, y: 1 - y, z: bw / sx };
@@ -739,7 +806,7 @@
     const item = framer.item;
     if (!item) return;
     const f = currentFrame(item);
-    const [bw, bh] = baseSize(item);
+    const [bw, bh] = baseSize(item, framer.slot);
     const pct = (v) => `${(v * 100).toFixed(3)}%`;
     document.querySelectorAll('.framer-win').forEach((el) => {
       const k = f[el.dataset.key];
@@ -767,6 +834,7 @@
     if (state.exporting || !canFrame(item)) return;
     setPlaying(false);
     framer.item = item;
+    framer.slot = slotOf(item);
     const isVideo = item.kind === 'video';
     const c = $('#framer-canvas');
     const scale = Math.min(1, 1080 / item.w);
@@ -774,15 +842,16 @@
     c.height = Math.round(item.h * scale);
     $('.framer-win.start .framer-label').textContent = isVideo ? 'Frame' : 'Start';
     $('.framer-win.end').hidden = isVideo;
-    $('#framer-hint').textContent = isVideo
+    const cut = { top: 'Top cut. ', bottom: 'Bottom cut (3:2). ', full: '' }[framer.slot];
+    $('#framer-hint').textContent = cut + (isVideo
       ? 'Drag the frame to set the crop. Drag its corner to zoom in.'
-      : 'Drag Start and End to set the pan. Shift-drag to move both. Drag a corner to zoom in.';
+      : 'Drag Start and End to set the pan. Drag a corner to zoom in. Hold Shift to move or zoom both.');
     // 背後のプレビューもこの素材の場面に合わせておく
     const s = shotOf(item);
     state.time = Math.min(state.duration, Math.max(0, s.start + s.length / 2));
     $('#framer').hidden = false;
     sizeFramer();
-    $('#framer-reset').disabled = !item.frame;
+    $('#framer-reset').disabled = !frameOf(item, framer.slot);
     paintFramer();
     layoutFramer();
     renderList();
@@ -799,18 +868,20 @@
   function setFrameKey(item, key, k) {
     const f = currentFrame(item);
     const s = shotOf(item);
-    k = fit(item, k);
+    const slot = s.slot;
+    k = fit(item, slot, k);
     if (item.kind === 'video') {
-      item.frame = { start: k, end: k };
+      setFrame(item, slot, { start: k, end: k });
       return;
     }
     const other = key === 'start' ? f.end : f.start;
-    f[key] = fit(item, limitTo(item, other, k, s.length));
-    item.frame = { start: f.start, end: f.end };
+    f[key] = fit(item, slot, limitTo(item, slot, other, k, s.length));
+    setFrame(item, slot, { start: f.start, end: f.end });
   }
 
   function moveBoth(item, f, dx, dy) {
-    const [bw, bh] = baseSize(item);
+    const slot = framer.slot;
+    const [bw, bh] = baseSize(item, slot);
     let loX = -Infinity, hiX = Infinity, loY = -Infinity, hiY = Infinity;
     for (const k of [f.start, f.end]) {
       const w = bw / k.z, h = bh / k.z;
@@ -822,7 +893,16 @@
     dx = clamp(dx, loX, hiX);
     dy = clamp(dy, loY, hiY);
     const shift = (k) => ({ ...k, x: k.x + dx, y: k.y + dy });
-    item.frame = { start: shift(f.start), end: shift(f.end) };
+    setFrame(item, slot, { start: shift(f.start), end: shift(f.end) });
+  }
+
+  // 掴んだ枠の寄りが z になる比率で、始点と終点の両方を拡大縮小する（それぞれの中心は保つ）
+  function scaleBothTo(item, f, key, z) {
+    const slot = framer.slot;
+    const zs = [f.start.z, f.end.z];
+    const r = clamp(z / f[key].z, Math.max(...zs.map((v) => 1 / v)), Math.min(...zs.map((v) => MAX_ZOOM / v)));
+    const scale = (k) => fit(item, slot, { ...k, z: k.z * r });
+    setFrame(item, slot, { start: scale(f.start), end: scale(f.end) });
   }
 
   function bindFramer() {
@@ -837,10 +917,11 @@
         const key = el.dataset.key;
         const resizing = e.target.classList.contains('framer-handle');
         const both = e.shiftKey && !resizing && item.kind !== 'video';
+        const scaleBoth = e.shiftKey && resizing && item.kind !== 'video';
         const start = currentFrame(item);
         const from = start[key];
         const x0 = e.clientX, y0 = e.clientY;
-        if (both) document.querySelectorAll('.framer-win').forEach((w) => w.classList.add('dragging'));
+        if (both || scaleBoth) document.querySelectorAll('.framer-win').forEach((w) => w.classList.add('dragging'));
         const move = (ev) => {
           const rect = view.getBoundingClientRect();
           if (both) {
@@ -848,11 +929,14 @@
             moveBoth(item, start, (ev.clientX - x0) / rect.width, (ev.clientY - y0) / rect.height);
           } else if (resizing) {
             // 中心はそのままで、ポインタの位置まで枠を広げ縮めする
-            const [bw, bh] = baseSize(item);
+            const [bw, bh] = baseSize(item, framer.slot);
             const px = (ev.clientX - rect.left) / rect.width;
             const py = (ev.clientY - rect.top) / rect.height;
             const w = Math.max(2 * Math.abs(px - from.x), 2 * Math.abs(py - from.y) * bw / bh);
-            setFrameKey(item, key, { ...from, z: bw / Math.max(w, 1e-3) });
+            const z = bw / Math.max(w, 1e-3);
+            // Shift：始点と終点を同じ比率で広げ縮めする
+            if (scaleBoth) scaleBothTo(item, start, key, z);
+            else setFrameKey(item, key, { ...from, z });
           } else {
             setFrameKey(item, key, {
               ...from,
@@ -877,7 +961,7 @@
     });
     $('#framer-reset').onclick = () => {
       if (!framer.item) return;
-      framer.item.frame = null;
+      setFrame(framer.item, framer.slot, null);
       $('#framer-reset').disabled = true;
       layoutFramer();
       renderList();
@@ -948,12 +1032,11 @@
   // 時刻 t での文字の濃さ（出すカットが単独で映り始めてから、ふわっと出て最後まで残る）
   function textAlpha(t) {
     if (state.textShow === 'off' || (!state.title && !state.soundtrack && !state.note)) return 0;
-    const n = readyItems().length;
-    if (!n) return 0;
-    const seg = state.duration / n;
-    const fade = n > 1 ? Math.min(1.6, seg * 0.35) : 0;
+    if (!readyItems().length) return 0;
+    // Divided のときは上の段のシーンを基準にする
+    const n = tracks()[0].shots.length;
     const k = state.textShow === 'last' ? n - 1 : 0;
-    const t0 = k * seg + (k > 0 ? fade / 2 : 0) + TEXT_DELAY;
+    const t0 = k * (state.duration / n) + (k > 0 ? fadeLen(n) / 2 : 0) + TEXT_DELAY;
     return smooth((t - t0) / TEXT_FADE);
   }
 
@@ -981,16 +1064,24 @@
   let exportStart = 0;
 
   function draw() {
-    const { shots, mix } = timeline(state.time);
+    const parts = timeline(state.time);
+    const shots = parts.flatMap((part) => part.shots);
     syncVideos(shots);
-    for (const s of shots) {
-      if (s.item.kind === 'video' && s.item.el.readyState >= 2) {
-        renderer.updateTexture(s.item.tex, s.item.el);
+    for (const item of new Set(shots.map((s) => s.item))) {
+      if (item.kind === 'video' && item.el.readyState >= 2) {
+        renderer.updateTexture(item.tex, item.el);
       }
     }
+    const layersOf = (part) => part.shots.map((s) => ({ tex: s.item.tex, xf: framing(s) }));
+    const divided = parts.length === 2;
     renderer.render({
-      layers: shots.map((s) => ({ tex: s.item.tex, xf: framing(s) })),
-      mix,
+      // Divided：上下を1枚に組んでから、ぼかし・汚しを画面共通でかける
+      regions: divided ? [
+        { rect: [0, BOTTOM_H, 1080, TOP_H], layers: layersOf(parts[0]), mix: parts[0].mix },
+        { rect: [0, 0, 1080, BOTTOM_H], layers: layersOf(parts[1]), mix: parts[1].mix }
+      ] : null,
+      layers: !divided && parts.length ? layersOf(parts[0]) : [],
+      mix: !divided && parts.length ? parts[0].mix : 0,
       abstract: state.abstract,
       time: state.time,
       seed: state.seed * 1.37,
@@ -1280,6 +1371,12 @@
         if (state.playing) startAudio(state.time);
       };
     });
+
+    $('#divide').onclick = () => {
+      state.divided = !state.divided && canDivide();
+      closeFramer();
+      renderList();
+    };
 
     $('#shuffle').onclick = () => {
       state.seed = Math.floor(Math.random() * 1000) + 1;

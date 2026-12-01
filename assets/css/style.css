@@ -230,6 +230,7 @@ body {
 }
 
 .segmented label {
+  position: relative;   /* 見えない input をこの中に置く（ページが下にずれるのを防ぐ） */
   cursor: pointer;
 }
 
@@ -346,6 +347,17 @@ body {
 .btn.ghost {
   margin-top: 8px;
   border-color: var(--line);
+}
+
+#divide {
+  display: block;
+  margin: 12px auto 0;
+}
+
+#divide[aria-pressed="true"] {
+  border-color: var(--select);
+  background: var(--select);
+  color: var(--select-text);
 }
 
 #shuffle {
@@ -470,6 +482,7 @@ body {
 }
 
 .fade-toggle {
+  position: relative;   /* 見えない input をこの中に置く（ページが下にずれるのを防ぐ） */
   flex: 1;
   cursor: pointer;
 }
