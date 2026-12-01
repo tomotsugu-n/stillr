@@ -89,6 +89,38 @@ body {
   font-weight: 400;
 }
 
+/* ===== タイトル ===== */
+.text-field {
+  display: block;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  font: inherit;
+  color: var(--text);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.text-field::placeholder {
+  color: var(--muted);
+}
+
+.text-field:hover,
+.text-field:focus {
+  border-color: var(--select);
+}
+
+#note {
+  margin-bottom: 10px;
+}
+
+.text-field:disabled {
+  opacity: 0.6;
+}
+
 /* ===== 素材 ===== */
 .drop {
   display: block;

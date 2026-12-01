@@ -10,9 +10,22 @@
   <div class="app">
     <aside class="panel">
       <header class="brand">
-        <h1>stillr <span class="version">ver1.2.1</span></h1>
+        <h1>stillr <span class="version">ver1.3.0</span></h1>
         <p>Quiet 9:16 reels</p>
       </header>
+
+      <section class="block">
+        <h2>Title</h2>
+        <input type="text" id="title" class="text-field" placeholder="Title" maxlength="60" autocomplete="off" spellcheck="false">
+        <input type="text" id="soundtrack-name" class="text-field" placeholder="Soundtrack name (optional)" maxlength="80" autocomplete="off" spellcheck="false">
+        <input type="text" id="note" class="text-field" placeholder="Note (optional)" maxlength="80" autocomplete="off" spellcheck="false">
+        <div class="segmented full">
+          <label><input type="radio" name="text-show" value="all"><span>All cuts</span></label>
+          <label><input type="radio" name="text-show" value="last"><span>Last cut</span></label>
+          <label><input type="radio" name="text-show" value="off"><span>Hide</span></label>
+        </div>
+        <p class="hint">Shown small at the bottom right. The title is also used in the file name.</p>
+      </section>
 
       <section class="block">
         <h2>Media <span id="count" class="count">0 / 10</span></h2>

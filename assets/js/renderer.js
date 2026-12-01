@@ -58,6 +58,8 @@ uniform vec3 uTint, uLift;
 uniform vec4 uHaze;
 uniform vec3 uPal0, uPal1, uPal2, uDustColor;
 uniform vec2 uRes;
+uniform sampler2D uText;
+uniform float uTextAlpha;
 
 float hash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -161,6 +163,10 @@ void main() {
   // 周辺減光・粒子
   float v = smoothstep(0.95, 0.25, length((vUv - 0.5) * vec2(1.0, 0.8)));
   col *= mix(1.0 - uVignette, 1.0, v);
+
+  // タイトル・注釈（文字の上にも粒子がうっすら乗るよう、粒子より前に重ねる）
+  float ta = texture(uText, vUv).a * uTextAlpha;
+  col = mix(col, vec3(0.97, 0.96, 0.93), ta);
   col += (hash(vUv * uRes + fract(uTime * 13.7) * 91.0) - 0.5) * uGrain;
 
   outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -237,6 +243,12 @@ void main() {
       this.blur = makeProgram(gl, FRAG_BLUR);
       this.final = makeProgram(gl, FRAG_FINAL);
 
+      // タイトル・注釈の文字（2D キャンバスで描いて、テクスチャとして重ねる）
+      this.textCanvas = document.createElement('canvas');
+      this.textCanvas.width = W;
+      this.textCanvas.height = H;
+      this.textTex = this.createTexture(this.textCanvas);
+
       this.slots = [0, 1].map(() => ({
         mid: makeTarget(gl, MID_W, MID_H),
         midTmp: makeTarget(gl, MID_W, MID_H),
@@ -256,6 +268,11 @@ void main() {
       const gl = this.gl;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
+
+    // 文字を描き直したあとに呼ぶ
+    updateText() {
+      this.updateTexture(this.textTex, this.textCanvas);
     }
 
     deleteTexture(tex) {
@@ -307,7 +324,7 @@ void main() {
 
     /* p: {
      *   layers: [{ tex, xf: [cx, cy, sx, sy] }]（最大2）, mix,
-     *   abstract, time, seed, scratch, dust, grain, vignette,
+     *   abstract, time, seed, scratch, dust, grain, vignette, textAlpha,
      *   look: { sat, contrast, tint, lift, haze, pal: [c0, c1, c2], dust }
      * } */
     render(p) {
@@ -336,6 +353,9 @@ void main() {
         bind(i * 3 + 1, 'uLight' + i, s.light.tex);
         bind(i * 3 + 2, 'uHeavy' + i, s.low.tex);
       }
+
+      bind(6, 'uText', this.textTex);
+      gl.uniform1f(f.loc('uTextAlpha'), p.textAlpha || 0);
 
       const look = p.look;
       gl.uniform1i(f.loc('uCount'), layers.length);

@@ -59,6 +59,10 @@
     master: 'off',   // 簡易マスタリング：'off' / '-6' / '-12'（ピークをこの dBFS にそろえる）
     fadeOut: true,
     seed: 1,
+    title: '',
+    soundtrack: '',    // 表示するサウンドトラック名（「Soundtrack: 〜」の 〜 の部分）
+    note: '',
+    textShow: 'all',   // タイトル・注釈を出すカット：'all' / 'last' / 'off'
     time: 0,
     playing: false,
     exporting: false
@@ -333,6 +337,7 @@
       audio.buffer = await decodeAudioFile(data);
       audio.name = file.name;
       audio.offset = 0;
+      setSoundtrackName(file.name.replace(/\.[^.]+$/, ''));
       audio.peaks = computePeaks(audio.buffer, 300);
       audio.peak = peakOf(audio.buffer);
       applyMaster();
@@ -348,6 +353,8 @@
     stopAudio();
     audio.buffer = null;
     audio.name = '';
+    // 自動で入れた名前のままなら、一緒に消す
+    if ($('#soundtrack-name').value === autoSoundtrack) setSoundtrackName('');
     renderAudio();
   }
 
@@ -901,6 +908,72 @@
     }
   }
 
+  // ---------- タイトル・注釈 ----------
+  // 右下に小さく入れる。最初のカットから／最後のカットだけ／出さない、を選べる。位置・大きさは 1080×1920 の画面に対する px
+
+  const TEXT_FONT = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+  const TEXT_RIGHT = 72;         // 右端からの余白
+  const TEXT_BOTTOM = 150;       // 下端からの余白
+  const TITLE_SIZE = 35;
+  const NOTE_SIZE = 25;
+  const TEXT_GAP = 14;           // タイトルと、その下の行の間
+  const LINE_GAP = 8;            // サウンドトラック名と注釈の間
+  const TEXT_DELAY = 0.6;        // 現れるカットに切り替わってから出るまで（秒）
+  const TEXT_FADE = 1.4;         // 文字がふわっと出る時間（秒）
+
+  function paintText() {
+    const c = renderer.textCanvas;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, c.width, c.height);
+    const x = c.width - TEXT_RIGHT;
+    let y = c.height - TEXT_BOTTOM;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0.06em';
+    // 下から積む：注釈 → サウンドトラック名 → タイトル
+    const small = [state.note, state.soundtrack && `Soundtrack: ${state.soundtrack}`].filter(Boolean);
+    ctx.font = `300 ${NOTE_SIZE}px ${TEXT_FONT}`;
+    small.forEach((line, i) => {
+      ctx.fillText(line, x, y);
+      y -= NOTE_SIZE + (i < small.length - 1 ? LINE_GAP : TEXT_GAP);
+    });
+    if (state.title) {
+      ctx.font = `400 ${TITLE_SIZE}px ${TEXT_FONT}`;
+      ctx.fillText(state.title, x, y);
+    }
+    renderer.updateText();
+  }
+
+  // 時刻 t での文字の濃さ（出すカットが単独で映り始めてから、ふわっと出て最後まで残る）
+  function textAlpha(t) {
+    if (state.textShow === 'off' || (!state.title && !state.soundtrack && !state.note)) return 0;
+    const n = readyItems().length;
+    if (!n) return 0;
+    const seg = state.duration / n;
+    const fade = n > 1 ? Math.min(1.6, seg * 0.35) : 0;
+    const k = state.textShow === 'last' ? n - 1 : 0;
+    const t0 = k * seg + (k > 0 ? fade / 2 : 0) + TEXT_DELAY;
+    return smooth((t - t0) / TEXT_FADE);
+  }
+
+  // 読み込んだ音声の名前を入れる（あとで書き換えられる）
+  let autoSoundtrack = '';
+  function setSoundtrackName(name) {
+    autoSoundtrack = name;
+    $('#soundtrack-name').value = name;
+    state.soundtrack = name.trim();
+    paintText();
+  }
+
+  // ファイル名に使えるよう整える（空白は - に、使えない記号は取り除く）
+  function fileTitle() {
+    return state.title.trim()
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '')
+      .replace(/\s+/g, '-')
+      .slice(0, 40);
+  }
+
   // ---------- 描画ループ ----------
 
   const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -925,6 +998,7 @@
       dust: state.dust,
       grain: 0.035,
       vignette: 0.22,
+      textAlpha: textAlpha(state.time),
       look: MOODS[state.mood]
     });
   }
@@ -1091,7 +1165,8 @@
     const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
     const a = $('#download');
     a.href = lastDownloadUrl;
-    a.download = `stillr_${stamp}.${ext}`;
+    const title = fileTitle();
+    a.download = title ? `stillr_${title}_${stamp}.${ext}` : `stillr_${stamp}.${ext}`;
     a.hidden = false;
 
     setExporting(false);
@@ -1219,6 +1294,25 @@
     };
 
     $('#export').onclick = startExport;
+
+    // 注釈の初期値：このアプリのバージョン（画面上部の表記から取る）
+    const version = $('.brand .version').textContent.trim().replace(/^ver\s*/i, '');
+    $('#note').value = `stillr ${version}`;
+    [['#title', 'title'], ['#soundtrack-name', 'soundtrack'], ['#note', 'note']].forEach(([sel, key]) => {
+      const input = $(sel);
+      const apply = () => {
+        state[key] = input.value.trim();
+        paintText();
+      };
+      input.oninput = apply;
+      apply();
+    });
+    document.querySelectorAll('input[name="text-show"]').forEach((input) => {
+      input.checked = input.value === state.textShow;
+      input.onchange = () => {
+        state.textShow = input.value;
+      };
+    });
   }
 
   buildMoods();
@@ -1227,6 +1321,7 @@
   bindFramer();
   bindWave();
   bindMaster();
+  paintText();
   renderList();
   renderAudio();
   requestAnimationFrame(frame);
