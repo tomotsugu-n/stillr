@@ -602,8 +602,8 @@ body.is-reordering * {
   justify-content: center;
   gap: 16px;
   padding: 24px;
-  background: var(--preview-bg);
-  color: var(--preview-text);
+  background: var(--stage-bg);
+  color: var(--text);
 }
 
 .stage {
@@ -785,18 +785,18 @@ body.is-reordering * {
 }
 
 .transport .btn {
-  border-color: var(--preview-line);
-  color: var(--preview-text);
+  border-color: var(--line);
+  color: var(--text);
 }
 
 .transport input {
   flex: 1;
-  accent-color: var(--preview-text);
+  accent-color: var(--select);
 }
 
 .time {
   font-size: 0.8rem;
-  color: var(--preview-text);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 

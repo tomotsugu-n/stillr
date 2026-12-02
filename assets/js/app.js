@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const MAX_ITEMS = 10;
+  const MAX_ITEMS = 12;
   const FPS = 30;
   const BITRATE = 12000000;
   const AUDIO_FADE = 1.5;
@@ -15,6 +15,13 @@
       tint: [1.0, 0.995, 0.97], lift: [0.06, 0.07, 0.065], haze: [0.96, 0.95, 0.92, 0.06],
       pal: [[0.62, 0.70, 0.78], [1.0, 0.86, 0.62], [0.95, 0.55, 0.50]],
       dust: [1.0, 0.98, 0.95]
+    },
+    linen: {
+      label: 'Linen',
+      sat: 0.64, contrast: 0.845,
+      tint: [1.02, 0.992, 0.935], lift: [0.06, 0.06, 0.05], haze: [0.97, 0.935, 0.87, 0.09],
+      pal: [[0.58, 0.60, 0.62], [0.99, 0.87, 0.66], [0.92, 0.62, 0.52]],
+      dust: [1.0, 0.965, 0.9]
     },
     silence: {
       label: 'Silence',
@@ -49,8 +56,8 @@
   const state = {
     items: [],
     duration: 30,
-    mood: 'komorebi',
-    abstract: 0.15,
+    mood: 'print',
+    abstract: 0.05,
     motion: 0.5,
     scratch: 0.6,
     dust: 0.35,
@@ -1206,24 +1213,53 @@
   // そのぶん、各カットは動画の頭から VIDEO_PREROLL 秒進んだところから映る
   const VIDEO_PREROLL = 0.6;
 
+  // 動画を遅くできる下限（ブラウザが受け付ける playbackRate の下限に合わせる）
+  const MIN_VIDEO_RATE = 0.0625;
+  const VIDEO_END_MARGIN = 0.15;  // 末尾ぎりぎりまで使わない余白（秒）
+
+  // 素材ごとの再生速度。Speed の値のままだと、映っている間に動画の末尾に達して頭に戻ってしまう
+  // 短い動画は、いちばん長く映るカットに収まるところまで遅くする
+  function videoRates() {
+    const longest = new Map();
+    for (const track of tracks()) {
+      track.shots.forEach((s, k) => {
+        if (s.item.kind !== 'video') return;
+        longest.set(s.item, Math.max(longest.get(s.item) || 0, shotSpan(track, k).length));
+      });
+    }
+    const rates = new Map();
+    for (const [item, len] of longest) {
+      const dur = item.el.duration;
+      let rate = state.speed;
+      if (dur > 0) {
+        const fit = (dur - VIDEO_END_MARGIN) / (len + VIDEO_PREROLL);
+        rate = Math.min(state.speed, Math.max(MIN_VIDEO_RATE, fit));
+      }
+      rates.set(item, rate);
+    }
+    return rates;
+  }
+
   // 映っている（もうすぐ映る）動画だけを再生し、タイムラインの位置に合わせる
   function syncVideos(shots) {
     const running = state.playing || state.exporting;
+    const rates = videoRates();
     for (const item of readyItems()) {
       if (item.kind !== 'video') continue;
       const v = item.el;
       const shot = shots.find((s) => s.item === item);
-      v.playbackRate = state.speed;
+      const rate = rates.get(item) || state.speed;
+      if (Math.abs(v.playbackRate - rate) > 0.001) v.playbackRate = rate;
       if (!shot) {
         if (!v.paused) v.pause();
         // 映っていない間に、映り始めの位置へ戻しておく。次に映るとき（ループで最初に戻ったときも）
         // 頭出しの読み込み待ちで古いコマが残ったり、カクついたりしないように
-        const entry = (VIDEO_PREROLL * state.speed) % (v.duration || 1);
+        const entry = (VIDEO_PREROLL * rate) % (v.duration || 1);
         if (Math.abs(v.currentTime - entry) > 0.05 && !v.seeking) v.currentTime = entry;
         continue;
       }
       const dur = v.duration || 1;
-      const target = (Math.max(0, shot.local + VIDEO_PREROLL) * state.speed) % dur;
+      const target = (Math.max(0, shot.local + VIDEO_PREROLL) * rate) % dur;
       // 動画はループするので、末尾と頭をまたぐずれは近い側で測る
       const diff = Math.abs(v.currentTime - target);
       if (Math.min(diff, dur - diff) > 0.5 && !v.seeking) v.currentTime = target;
@@ -1370,7 +1406,7 @@
       }
     } catch (e) {
       console.error(e);
-      if (state.exporting) abortExport('Export failed: ' + e.message);
+      if (state.exporting) abortExport('Render failed: ' + e.message);
     } finally {
       requestAnimationFrame(frame);
     }
@@ -1405,7 +1441,7 @@
   function updateProgress(ratio, label) {
     const pct = Math.round(Math.min(1, Math.max(0, ratio)) * 100);
     $('#progress-bar').style.width = pct + '%';
-    $('#progress-label').textContent = label || `Exporting… ${pct}%`;
+    $('#progress-label').textContent = label || `Rendering… ${pct}%`;
   }
 
   function startExport() {
@@ -1434,14 +1470,14 @@
     };
     recorder.onstop = () => saveRecording(mime);
     recorder.onerror = (e) => {
-      abortExport('Export failed: ' + (e.error ? e.error.message : 'unknown error'));
+      abortExport('Render failed: ' + (e.error ? e.error.message : 'unknown error'));
     };
 
     state.playing = false;
     stopAudio();
     closeFramer();
     $('#download').hidden = true;
-    notice(`Keep this tab visible while exporting (about ${state.duration}s).`);
+    notice(`Keep this tab visible while rendering (about ${state.duration}s).`);
     setExporting(true);
     updateProgress(0);
 
@@ -1506,8 +1542,8 @@
 
     setExporting(false);
     notice(ext === 'mp4'
-      ? `Export complete (${(blob.size / 1048576).toFixed(1)} MB).`
-      : 'Export complete (WebM). To post on Instagram, export MP4 from Chrome or Safari.');
+      ? `Rendering complete (${(blob.size / 1048576).toFixed(1)} MB).`
+      : 'Rendering complete (WebM). To post on Instagram, render MP4 in Chrome or Safari.');
   }
 
   function setExporting(on) {
