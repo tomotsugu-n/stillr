@@ -311,15 +311,6 @@
     renderList();
   }
 
-  function moveItem(item, dir) {
-    const i = state.items.indexOf(item);
-    const j = i + dir;
-    if (j < 0 || j >= state.items.length) return;
-    state.items.splice(i, 1);
-    state.items.splice(j, 0, item);
-    renderList();
-  }
-
   // 行をつかんで上下にドラッグし、離した位置へ並べ替える（ボタンの上では始めない）
   function bindReorder(li, item) {
     li.addEventListener('pointerdown', (e) => {
@@ -389,7 +380,8 @@
     if (framer.item && framer.slot !== slotOf(framer.item)) closeFramer();
     const list = $('#list');
     list.innerHTML = '';
-    state.items.forEach((item, i) => {
+    const diptych = isDivided();
+    state.items.forEach((item) => {
       const li = document.createElement('li');
       li.className = 'media-item';
       li.classList.toggle('is-framing', framer.item === item);
@@ -401,13 +393,17 @@
         </div>
         <div class="media-actions">
           ${canFrame(item) ? `<button type="button" data-act="frame" aria-label="Set framing" title="Set framing" aria-pressed="${framer.item === item}">⇔</button>` : ''}
-          <button type="button" data-act="up" aria-label="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
-          <button type="button" data-act="down" aria-label="Move down" ${i === state.items.length - 1 ? 'disabled' : ''}>↓</button>
+          ${diptych ? `<button type="button" data-act="solo" aria-label="Show as a full 9:16 scene" title="Show this one as a full 9:16 scene" aria-pressed="${!!item.solo}"><svg width="8" height="14" viewBox="0 0 8 14" aria-hidden="true"><rect x="0.75" y="0.75" width="6.5" height="12.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>` : ''}
           <button type="button" data-act="remove" aria-label="Remove">×</button>
         </div>`;
       li.querySelector('.media-name').textContent = item.name;
-      li.querySelector('[data-act="up"]').onclick = () => moveItem(item, -1);
-      li.querySelector('[data-act="down"]').onclick = () => moveItem(item, 1);
+      const soloBtn = li.querySelector('[data-act="solo"]');
+      if (soloBtn) {
+        soloBtn.onclick = () => {
+          item.solo = !item.solo;
+          renderList();
+        };
+      }
       li.querySelector('[data-act="remove"]').onclick = () => removeItem(item);
       const frameBtn = li.querySelector('[data-act="frame"]');
       if (frameBtn) frameBtn.onclick = () => (framer.item === item ? closeFramer() : openFramer(item));
@@ -758,14 +754,18 @@
 
   // ---------- タイムライン ----------
   // 通常：1画面（full）に素材を1つずつ順に映す。
-  // Divided（素材が7つ以上のとき選べる）：画面を上（top）と下の 3:2（bottom）に分け、
-  //   シーン k の上に素材 2k、下に素材 2k+1 を映す。素材が奇数なら、最後の下は素材1をもう一度。
-  //   下は上より少し遅れて切り替わる。
+  // Diptych（素材が7つ以上のとき選べる）：シーンごとに画面を上（top）と下の 3:2（bottom）に分け、
+  //   並び順に2つずつ上下に組む。
+  //   - 9:16 を指定した素材（item.solo）は、そのシーンを1画面で映す。以降は1つずつずれる
+  //   - 9:16 の直前で組む相手がいない素材も、単独で 9:16 にする
+  //   - 最後に1つ余ったら、その下は素材1をもう一度（自動の構図）
+  //   上下2枚組どうしの切り替えでは、下が上より少し遅れて切り替わる。
 
   const DIVIDE_MIN = 7;
   const BOTTOM_H = 720;                       // 下の 3:2（1080×720）
   const TOP_H = 1920 - BOTTOM_H;              // 上（1080×1200、9:10）
   const ASPECT = { full: 9 / 16, top: 1080 / TOP_H, bottom: 1080 / BOTTOM_H };
+  const REGION = { top: [BOTTOM_H / 1920, TOP_H / 1920], bottom: [0, BOTTOM_H / 1920] };  // 画面の下端からの位置と高さ（割合）
   const STAGGER = 1.0;                        // 下が上から遅れて切り替わる時間（秒）。シーンの長さの 1/4 まで
 
   const smooth = (x) => {
@@ -776,57 +776,87 @@
   const canDivide = () => state.items.length >= DIVIDE_MIN;
   const isDivided = () => state.divided && readyItems().length >= DIVIDE_MIN;
 
-  // 段（full / top / bottom）ごとに映すカットの並び
+  // Diptych のシーンの並び
+  //   { solo: { item, index } } または { top: { item, index }, bottom: { item, index, repeat? } }
   //   index: 素材の番号（自動の構図の乱数に使う）、repeat: 素材1の再登場
+  function scenes() {
+    const list = readyItems();
+    const out = [];
+    let i = 0;
+    while (i < list.length) {
+      const cut = { item: list[i], index: i };
+      const next = list[i + 1];
+      if (list[i].solo || (next && next.solo)) {
+        out.push({ solo: cut });
+        i += 1;
+      } else if (next) {
+        out.push({ top: cut, bottom: { item: next, index: i + 1 } });
+        i += 2;
+      } else {
+        out.push({ top: cut, bottom: { item: list[0], index: list.length, repeat: true } });
+        i += 1;
+      }
+    }
+    return out;
+  }
+
+  // 画面の領域（full / top / bottom）ごとのカットの並びと、切り替わる時刻
+  //   shots[k]: シーン k でその領域に映すカット。slot は構図の比率（9:16 のシーンは 'full'）
+  //   bounds[k]: シーン k が始まる時刻（k ≥ 1）
   function tracks() {
     const list = readyItems();
+    const D = state.duration;
     if (!isDivided()) {
-      return [{ slot: 'full', offset: 0, shots: list.map((item, index) => ({ item, index })) }];
+      const seg = D / list.length;
+      return [{
+        region: 'full',
+        shots: list.map((item, index) => ({ item, index, slot: 'full' })),
+        bounds: list.map((_, k) => k * seg)
+      }];
     }
-    const top = [], bottom = [];
-    list.forEach((item, index) => (index % 2 ? bottom : top).push({ item, index }));
-    if (list.length % 2) bottom.push({ item: list[0], index: list.length, repeat: true });
-    const offset = Math.min(STAGGER, (state.duration / top.length) * 0.25);
-    return [
-      { slot: 'top', offset: 0, shots: top },
-      { slot: 'bottom', offset, shots: bottom }
-    ];
+    const sc = scenes();
+    const seg = D / sc.length;
+    const offset = Math.min(STAGGER, seg * 0.25);
+    return ['top', 'bottom'].map((region) => ({
+      region,
+      shots: sc.map((s) => (s.solo ? { ...s.solo, slot: 'full' } : { ...s[region], slot: region })),
+      // 下は、上下2枚組どうしの切り替えのときだけ遅らせる（9:16 の絵が上下で割れないように）
+      bounds: sc.map((s, k) => k * seg + (region === 'bottom' && k > 0 && !s.solo && !sc[k - 1].solo ? offset : 0))
+    }));
   }
 
   // カットが n 個のときの重なり（クロスフェード）の長さ
   const fadeLen = (n) => (n > 1 ? Math.min(1.6, (state.duration / n) * 0.35) : 0);
 
-  // k 番目のカットが映る区間（重なりを含む）。offset だけ切り替えを遅らせる
-  function shotSpan(k, n, offset = 0) {
-    const D = state.duration;
-    const seg = D / n;
+  // k 番目のカットが映る区間（重なりを含む）
+  function shotSpan(track, k) {
+    const n = track.shots.length;
     const fade = fadeLen(n);
-    const start = k > 0 ? k * seg + offset - fade / 2 : 0;
-    const end = k < n - 1 ? (k + 1) * seg + offset + fade / 2 : D;
+    const start = k > 0 ? track.bounds[k] - fade / 2 : 0;
+    const end = k < n - 1 ? track.bounds[k + 1] + fade / 2 : state.duration;
     return { start, length: end - start };
   }
 
-  // 時刻 t に、ひとつの段で映るカット（重なりの間は2つ）と、その重なり具合
+  // 時刻 t に、ひとつの領域で映るカット（重なりの間は2つ）と、その重なり具合
   function trackAt(track, t) {
     const n = track.shots.length;
-    const seg = state.duration / n;
     const fade = fadeLen(n);
-    const off = track.offset;
-    const slot = track.slot;
+    const region = track.region;
     const shot = (k) => {
-      const { start, length } = shotSpan(k, n, off);
-      return { ...track.shots[k], slot, local: t - start, length };
+      const { start, length } = shotSpan(track, k);
+      return { ...track.shots[k], region, local: t - start, length };
     };
-    const i = clamp(Math.floor((t - off) / seg), 0, n - 1);
-    const b = (i + 1) * seg + off;
-    if (i < n - 1 && t > b - fade / 2) {
-      return { slot, shots: [shot(i), shot(i + 1)], mix: smooth((t - (b - fade / 2)) / fade) };
+    let i = 0;
+    while (i < n - 1 && track.bounds[i + 1] <= t) i++;
+    const b = i < n - 1 ? track.bounds[i + 1] : Infinity;
+    if (t > b - fade / 2) {
+      return { region, shots: [shot(i), shot(i + 1)], mix: smooth((t - (b - fade / 2)) / fade) };
     }
-    const a = i * seg + off;
+    const a = track.bounds[i];
     if (i > 0 && t < a + fade / 2) {
-      return { slot, shots: [shot(i - 1), shot(i)], mix: smooth((t - (a - fade / 2)) / fade) };
+      return { region, shots: [shot(i - 1), shot(i)], mix: smooth((t - (a - fade / 2)) / fade) };
     }
-    return { slot, shots: [shot(i)], mix: 0 };
+    return { region, shots: [shot(i)], mix: 0 };
   }
 
   function timeline(t) {
@@ -853,6 +883,15 @@
   // 構図が指定されていれば、それに従う（写真は始点→終点へ移動・拡大縮小、動画は固定）
   // 枠の比率は段（full / top / bottom）で変わる。素材1の再登場は自動の構図にする
   function framing(shot, auto) {
+    const xf = baseFraming(shot, auto);
+    const r = REGION[shot.region];
+    if (!r || shot.slot !== 'full') return xf;
+    // Diptych 中の 9:16 のシーン：画面全体の切り出しのうち、この領域（上 / 下）にあたる部分
+    const [y0, h] = r;
+    return [xf[0], xf[1] + (y0 + h / 2 - 0.5) * xf[3], xf[2], xf[3] * h];
+  }
+
+  function baseFraming(shot, auto) {
     const { item, index, local, length, slot } = shot;
     const p = Math.min(1, Math.max(0, local / length));
     const frame = !auto && !shot.repeat && frameOf(item, slot);
@@ -888,7 +927,12 @@
   // 今の並びで、その素材が映る段
   function slotOf(item) {
     if (!isDivided()) return 'full';
-    return readyItems().indexOf(item) % 2 ? 'bottom' : 'top';
+    for (const s of scenes()) {
+      if (s.solo && s.solo.item === item) return 'full';
+      if (s.top && s.top.item === item) return 'top';
+      if (s.bottom && s.bottom.item === item && !s.bottom.repeat) return 'bottom';
+    }
+    return 'full';
   }
 
   // 動画は寄り（切り出す大きさ）をいつでも選べる。写真は枠と比率が違って動かす余地があるときだけ
@@ -939,9 +983,11 @@
   // その素材のカット（段・区間）
   function shotOf(item) {
     const slot = slotOf(item);
-    const track = tracks().find((t) => t.slot === slot);
+    const all = tracks();
+    const track = (slot === 'bottom' && all[1]) || all[0];
     const k = track.shots.findIndex((s) => s.item === item && !s.repeat);
-    return { ...track.shots[k], slot, ...shotSpan(k, track.shots.length, track.offset) };
+    // region は付けない（構図の指定画面では、素材に対する枠そのものを使う）
+    return { ...track.shots[k], ...shotSpan(track, k) };
   }
 
   // 表示・編集用の始点と終点。指定がなければ自動の構図から作る
@@ -1156,7 +1202,11 @@
     });
   }
 
-  // 映っている動画だけを再生し、タイムラインの位置に合わせる
+  // 動画は映る少し前から再生を始めておく（再生開始の引っかかりが映らないように）。
+  // そのぶん、各カットは動画の頭から VIDEO_PREROLL 秒進んだところから映る
+  const VIDEO_PREROLL = 0.6;
+
+  // 映っている（もうすぐ映る）動画だけを再生し、タイムラインの位置に合わせる
   function syncVideos(shots) {
     const running = state.playing || state.exporting;
     for (const item of readyItems()) {
@@ -1166,13 +1216,14 @@
       v.playbackRate = state.speed;
       if (!shot) {
         if (!v.paused) v.pause();
-        // 映っていない間に頭へ戻しておく。次に映るとき（ループで最初に戻ったときも）
+        // 映っていない間に、映り始めの位置へ戻しておく。次に映るとき（ループで最初に戻ったときも）
         // 頭出しの読み込み待ちで古いコマが残ったり、カクついたりしないように
-        if (v.currentTime > 0.05 && !v.seeking) v.currentTime = 0;
+        const entry = (VIDEO_PREROLL * state.speed) % (v.duration || 1);
+        if (Math.abs(v.currentTime - entry) > 0.05 && !v.seeking) v.currentTime = entry;
         continue;
       }
       const dur = v.duration || 1;
-      const target = (Math.max(0, shot.local) * state.speed) % dur;
+      const target = (Math.max(0, shot.local + VIDEO_PREROLL) * state.speed) % dur;
       // 動画はループするので、末尾と頭をまたぐずれは近い側で測る
       const diff = Math.abs(v.currentTime - target);
       if (Math.min(diff, dur - diff) > 0.5 && !v.seeking) v.currentTime = target;
@@ -1255,7 +1306,11 @@
   function draw() {
     const parts = timeline(state.time);
     const shots = parts.flatMap((part) => part.shots);
-    syncVideos(shots);
+    // これから映るカットも渡して、動画を先に動かしておく（映っているカットを優先）
+    const soon = timeline(Math.min(state.duration, state.time + VIDEO_PREROLL))
+      .flatMap((part) => part.shots)
+      .map((s) => ({ ...s, local: s.local - VIDEO_PREROLL }));
+    syncVideos(shots.concat(soon));
     for (const item of new Set(shots.map((s) => s.item))) {
       if (item.kind === 'video' && item.el.readyState >= 2) {
         renderer.updateTexture(item.tex, item.el);
