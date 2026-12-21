@@ -833,7 +833,7 @@ body.is-reordering * {
   }
 }
 
-/* DEBUG（iOS の読み込み調査用・一時的） */
+/* DEBUG（iOS の動画再生の調査用・一時的） */
 .media-diag {
   font-size: 0.625rem;
   word-break: break-all;
