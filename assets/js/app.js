@@ -282,6 +282,18 @@
       renderList();
     }, { once: true });
     v.addEventListener('error', onLoadError);
+    // iOS（Safari・Chrome とも WebKit）は preload を無視し、再生かシークを頼むまで映像を読まないため
+    // loadeddata が来ない。メタデータが届いたら少しだけ頭出しして最初のフレームを読ませる。
+    v.addEventListener('loadedmetadata', () => {
+      if (v.readyState >= 2) return;
+      try { v.currentTime = 0.001; } catch (e) { /* 無視 */ }
+      // それでも届かないときは、いったん再生してすぐ止める（ミュート＋インラインなので iOS でも許される）
+      setTimeout(() => {
+        if (v.readyState >= 2 || !state.items.includes(item)) return;
+        v.addEventListener('loadeddata', () => v.pause(), { once: true });
+        v.play().catch(() => {});
+      }, 800);
+    }, { once: true });
     v.src = url;
     $('#videos').appendChild(v);
   }
