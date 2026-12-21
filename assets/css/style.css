@@ -832,3 +832,9 @@ body.is-reordering * {
     width: min(100%, 360px);
   }
 }
+
+/* DEBUG（iOS の読み込み調査用・一時的） */
+.media-diag {
+  font-size: 0.625rem;
+  word-break: break-all;
+}

@@ -267,7 +267,20 @@
       v.remove();
       fail(item, `Couldn't play "${item.name}". This browser may not support the format.`);
     };
+    // DEBUG（iOS で Loading のまま止まる件の調査用・一時的）：読み込みの段階を素材一覧に出す
+    item.diag = [];
+    const diag = (msg) => {
+      if (item.ready || !state.items.includes(item)) return;
+      item.diag.push(msg);
+      renderList();
+    };
+    ['loadstart', 'suspend', 'stalled', 'waiting', 'canplay', 'seeking', 'seeked', 'playing', 'pause', 'emptied', 'abort']
+      .forEach((ev) => v.addEventListener(ev, () => diag(`${ev} r${v.readyState}n${v.networkState}`)));
+    v.addEventListener('loadedmetadata', () => diag(`meta ${v.videoWidth}x${v.videoHeight} ${v.duration.toFixed(1)}s`));
+    v.addEventListener('error', () => diag(`error ${v.error ? v.error.code + ' ' + v.error.message : '?'}`));
+    [2000, 5000].forEach((ms) => setTimeout(() => diag(`${ms / 1000}s r${v.readyState}n${v.networkState} t${v.currentTime.toFixed(3)} ${v.paused ? 'paused' : 'playing'}`), ms));
     v.addEventListener('loadeddata', () => {
+      diag(`frame r${v.readyState}`);
       v.removeEventListener('error', onLoadError);
       if (!state.items.includes(item)) return;
       // 読み込めたあとのエラー（再生中の頭出しなど）では素材を外さず、読み込み直す
@@ -276,8 +289,17 @@
       item.url = url;
       item.w = v.videoWidth;
       item.h = v.videoHeight;
-      item.tex = renderer.createTexture(v);
-      item.thumb = makeThumb(v, v.videoWidth, v.videoHeight);
+      let step = 'texture';
+      try {
+        item.tex = renderer.createTexture(v);
+        const glErr = renderer.gl.getError();
+        if (glErr) diag(`gl error ${glErr}`);
+        step = 'thumb';
+        item.thumb = makeThumb(v, v.videoWidth, v.videoHeight);
+      } catch (e) {
+        diag(`${step} ${e.name}: ${e.message}`);
+        return;
+      }
       item.ready = true;
       renderList();
     }, { once: true });
@@ -286,12 +308,13 @@
     // loadeddata が来ない。メタデータが届いたら少しだけ頭出しして最初のフレームを読ませる。
     v.addEventListener('loadedmetadata', () => {
       if (v.readyState >= 2) return;
-      try { v.currentTime = 0.001; } catch (e) { /* 無視 */ }
+      try { v.currentTime = 0.001; diag('seek'); } catch (e) { diag(`seek ${e.name}`); }
       // それでも届かないときは、いったん再生してすぐ止める（ミュート＋インラインなので iOS でも許される）
       setTimeout(() => {
         if (v.readyState >= 2 || !state.items.includes(item)) return;
         v.addEventListener('loadeddata', () => v.pause(), { once: true });
-        v.play().catch(() => {});
+        diag('play()');
+        v.play().then(() => diag('play ok')).catch((e) => diag(`play ${e.name}`));
       }, 800);
     }, { once: true });
     v.src = url;
@@ -392,6 +415,9 @@
     });
   }
 
+  // DEBUG（一時的）
+  const escapeDiag = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
   function renderList() {
     // 素材が6つ以下になったら Divide を解除してボタンも隠す
     if (state.divided && !canDivide()) state.divided = false;
@@ -408,7 +434,7 @@
         <div class="media-thumb">${item.thumb ? `<img src="${item.thumb}" alt="">` : ''}</div>
         <div class="media-info">
           <span class="media-name"></span>
-          <span class="media-kind">${item.kind === 'video' ? 'Video' : 'Photo'}${item.ready ? '' : ' · Loading'}${item.ready && frameOf(item, slotOf(item)) ? ' · Framed' : ''}</span>
+          <span class="media-kind">${item.kind === 'video' ? 'Video' : 'Photo'}${item.ready ? '' : ' · Loading'}${!item.ready && item.diag && item.diag.length ? `<br><span class="media-diag">${escapeDiag(item.diag.join(' › '))}</span>` : ''}${item.ready && frameOf(item, slotOf(item)) ? ' · Framed' : ''}</span>
         </div>
         <div class="media-actions">
           ${canFrame(item) ? `<button type="button" data-act="frame" aria-label="Set framing" title="Set framing" aria-pressed="${framer.item === item}">⇔</button>` : ''}
